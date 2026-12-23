@@ -1,4 +1,4 @@
-//! Параметры mx10.py: хранение и превращение в командную строку.
+//! Настройки: хранение в mx10-settings.json рядом с программой.
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -17,8 +17,6 @@ pub struct Settings {
     pub log_file: String,
     pub font: String,
     pub size: u32,
-    pub python: String,
-    pub script: String,
 }
 
 impl Default for Settings {
@@ -36,8 +34,6 @@ impl Default for Settings {
             log_file: String::new(),
             font: String::new(),
             size: 22,
-            python: String::new(),
-            script: "mx10.py".into(),
         }
     }
 }
@@ -56,89 +52,23 @@ impl Settings {
     }
 
     pub fn load() -> Self {
-        std::fs::read_to_string(Self::file())
+        let mut s: Settings = std::fs::read_to_string(Self::file())
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        // Файл могли исправить руками.
+        s.size = s.size.clamp(8, 100);
+        s.feed = s.feed.min(1000);
+        s.speed = s.speed.clamp(4, 255);
+        s.energy = s.energy.clamp(1, 0xFFFF);
+        s
     }
 
     pub fn save(&self) -> std::io::Result<()> {
         std::fs::write(Self::file(), serde_json::to_string_pretty(self)?)
     }
 
-    /// Ищет скрипт рядом с exe и выше (для запуска из target\release).
-    pub fn script_path(&self) -> PathBuf {
-        app_dir()
-            .ancestors()
-            .map(|dir| dir.join(&self.script))
-            .find(|p| p.is_file())
-            .unwrap_or_else(|| app_dir().join(&self.script))
-    }
-
     pub fn url(&self) -> String {
         format!("http://127.0.0.1:{}/ipp/print", self.port)
-    }
-
-    /// Общие параметры, которые идут перед командой.
-    fn common(&self) -> Vec<String> {
-        let mut a = vec![
-            format!("--energy={}", self.energy),
-            format!("--speed={}", self.speed),
-            format!("--feed={}", self.feed),
-        ];
-        for (name, value) in [("--address", &self.address), ("--log", &self.log_file)] {
-            if !value.trim().is_empty() {
-                a.push(format!("{name}={}", value.trim()));
-            }
-        }
-        if self.no_dither {
-            a.push("--no-dither".into());
-        }
-        if self.reverse_pages {
-            a.push("--reverse".into());
-        }
-        if self.fake {
-            a.push("--fake=test.png".into());
-        }
-        if self.verbose {
-            a.push("--verbose".into());
-        }
-        a
-    }
-
-    pub fn serve_args(&self) -> Vec<String> {
-        let mut a = self.common();
-        a.extend([
-            "serve".into(),
-            format!("--port={}", self.port),
-            "--stop-on-stdin".into(),
-        ]);
-        a
-    }
-
-    /// Быстрая печать: через запущенный принтер, если он есть.
-    pub fn quick_args(&self, file: &str) -> Vec<String> {
-        let mut a = self.print_args(file);
-        let at = a.len() - 2; // перед «-- файл»
-        a.insert(at, format!("--port={}", self.port));
-        a
-    }
-
-    /// Построить превью картинки, ничего не печатая.
-    pub fn preview_args(&self, file: &str, png: &str) -> Vec<String> {
-        let mut a = self.print_args(file);
-        let at = a.len() - 2; // перед «-- файл»
-        a.insert(at, format!("--preview={png}"));
-        a
-    }
-
-    pub fn print_args(&self, file: &str) -> Vec<String> {
-        let mut a = self.common();
-        a.extend(["print".into(), format!("--size={}", self.size)]);
-        if !self.font.trim().is_empty() {
-            a.push(format!("--font={}", self.font.trim()));
-        }
-        a.extend(["--".into(), file.into()]);
-        a
     }
 }

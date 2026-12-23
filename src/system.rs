@@ -1,6 +1,6 @@
 //! Всё, что зависит от операционной системы.
 use std::io;
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 
 const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_NAME: &str = "MX10Printer";
@@ -24,25 +24,6 @@ fn works(command: &mut Command) -> bool {
         .stderr(Stdio::null())
         .status()
         .is_ok_and(|s| s.success())
-}
-
-/// Находит Python 3: указанный пользователем, затем py, python, python3.
-pub fn python(custom: &str) -> Option<Command> {
-    let custom = custom.trim().trim_matches('"');
-    if !custom.is_empty() {
-        return Some(quiet(custom));
-    }
-    [("py", Some("-3")), ("python", None), ("python3", None)]
-        .into_iter()
-        .find_map(|(name, flag)| {
-            let make = || {
-                let mut c = quiet(name);
-                c.args(flag);
-                c
-            };
-            works(make().args(["-c", "import sys; sys.exit(sys.version_info < (3, 8))"]))
-                .then(make)
-        })
 }
 
 pub fn autostart_enabled() -> bool {
@@ -92,36 +73,6 @@ pub fn add_printer(port: u16) -> io::Result<()> {
     quiet("powershell").args(["-NoProfile", "-Command", &launch]).spawn().map(|_| ())
 }
 
-/// Чтобы Python не остался висеть, если окно сняли через диспетчер задач.
-#[cfg(windows)]
-pub fn kill_with_parent(child: &Child) {
-    use std::os::windows::io::AsRawHandle;
-    use std::sync::OnceLock;
-    use windows_sys::Win32::System::JobObjects::*;
-
-    static JOB: OnceLock<usize> = OnceLock::new();
-    // SAFETY: структура заполнена нулями и передаётся с правильным размером;
-    // описатель задания живёт до конца процесса.
-    unsafe {
-        let job = *JOB.get_or_init(|| {
-            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            SetInformationJobObject(
-                job,
-                JobObjectExtendedLimitInformation,
-                (&raw const info).cast(),
-                size_of_val(&info) as u32,
-            );
-            job as usize
-        });
-        AssignProcessToJobObject(job as _, child.as_raw_handle() as _);
-    }
-}
-
-#[cfg(not(windows))]
-pub fn kill_with_parent(_: &Child) {}
-
 /// false, если программа уже запущена.
 pub fn single_instance(mutex: &str, title: &str) -> bool {
     #[cfg(windows)]
@@ -155,39 +106,11 @@ pub fn single_instance(mutex: &str, title: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::base64;
-    use crate::settings::Settings;
 
     #[test]
     fn base64_matches_rfc() {
         for (i, o) in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foob", "Zm9vYg==")] {
             assert_eq!(base64(i.as_bytes()), o);
-        }
-    }
-
-    /// Все сочетания параметров должны приниматься настоящим mx10.py.
-    #[test]
-    fn python_accepts_arguments() {
-        let s = Settings {
-            address: "AA:BB:CC:DD:EE:FF".into(),
-            no_dither: true,
-            fake: true,
-            reverse_pages: true,
-            verbose: true,
-            log_file: "a b.log".into(),
-            font: "C:\\Windows\\Fonts\\a b.ttf".into(),
-            ..Settings::default()
-        };
-        for mut args in [s.serve_args(), s.print_args("-x y.png"), s.quick_args("a.txt"), s.preview_args("a.png", "b c.png")] {
-            // Разбираем аргументы парсером mx10.py, не выполняя команду.
-            let code = "import sys,argparse,runpy\n\
-                orig=argparse.ArgumentParser.parse_args\n\
-                def p(self,*a):\n    orig(self,*a); sys.exit(0)\n\
-                argparse.ArgumentParser.parse_args=p\n\
-                sys.argv=sys.argv[1:]\n\
-                runpy.run_path(sys.argv[0],run_name='__main__')";
-            args.insert(0, concat!(env!("CARGO_MANIFEST_DIR"), "/mx10.py").into());
-            let ok = super::python("").unwrap().arg("-c").arg(code).args(&args).status().unwrap();
-            assert!(ok.success(), "{args:?}");
         }
     }
 }

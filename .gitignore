@@ -1,0 +1,7 @@
+target/
+*.exe
+*.zip
+*.log
+mx10-settings.json
+test.png
+test.png.bin

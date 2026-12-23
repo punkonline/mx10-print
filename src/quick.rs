@@ -1,8 +1,7 @@
 //! Маленькое окно «Быстрая печать» (mx10-gui.exe --quick-print).
-use crate::settings::{self, Settings};
-use crate::system;
+use crate::settings::Settings;
+use crate::{printer, system};
 use eframe::egui;
-use std::process::Stdio;
 use std::sync::mpsc::{Receiver, channel};
 
 pub const TITLE: &str = "MX10 — быстрая печать";
@@ -15,37 +14,10 @@ struct Quick {
     shown: bool,
 }
 
-/// Выполняет mx10.py и ждёт результата. `args` строится из настроек.
-pub fn run_mx10(args: impl FnOnce(&Settings) -> Vec<String>) -> Result<(), String> {
-    let cfg = Settings::load();
-    let script = cfg.script_path();
-    if !script.is_file() {
-        return Err(format!("Не найден файл {}", script.display()));
-    }
-    let mut command = system::python(&cfg.python).ok_or("Python не найден")?;
-    let out = command
-        .arg(&script)
-        .args(args(&cfg))
-        .current_dir(settings::app_dir())
-        .env("PYTHONUTF8", "1")
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| e.to_string())?;
-    if out.status.success() {
-        return Ok(());
-    }
-    // Последняя строка вывода Python содержит причину.
-    let log = String::from_utf8_lossy(&out.stderr).into_owned();
-    Err(log.trim().lines().last().unwrap_or("Не удалось напечатать").to_string())
-}
-
 /// Отдаёт текст в очередь запущенного принтера или прямо на MX10.
 fn print(text: &str) -> Result<(), String> {
-    let file = std::env::temp_dir().join(format!("mx10-quick-{}.txt", std::process::id()));
-    std::fs::write(&file, text).map_err(|e| e.to_string())?;
-    let result = run_mx10(|cfg| cfg.quick_args(&file.to_string_lossy()));
-    let _ = std::fs::remove_file(&file);
-    result
+    let cfg = Settings::load();
+    printer::submit(&cfg, &printer::prepare_text(&cfg, text)?)
 }
 
 impl eframe::App for Quick {

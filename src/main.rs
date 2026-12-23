@@ -1,19 +1,27 @@
-//! Окно настроек и запуска для mx10.py
+//! Принтер MX10: окно настроек, трей и IPP-сервер.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod ble;
+mod ipp;
+mod log;
 mod picture;
+mod printer;
+mod protocol;
 mod quick;
+mod raster;
+mod server;
 mod settings;
 mod system;
+#[cfg(test)]
+mod tests;
 #[cfg(windows)]
 mod tray;
 
 use eframe::egui;
 use settings::Settings;
-use std::io::{BufRead, BufReader, Read};
-use std::process::{Child, Stdio};
-use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::{Duration, Instant};
+use std::sync::mpsc::{Receiver, channel};
+use std::thread::JoinHandle;
+use std::time::Duration;
 
 pub const TITLE: &str = "MX10 — настройки принтера";
 
@@ -21,35 +29,36 @@ struct App {
     cfg: Settings,
     saved: Settings,
     autostart: bool,
-    server: Option<Child>,
-    task: Option<Child>, // поиск или печать файла
-    tx: Sender<String>,
+    server: Option<server::Server>,
+    task: Option<JoinHandle<()>>, // поиск или печать файла
     rx: Receiver<String>,
     log: String,
     minimize_in: u8, // через сколько кадров свернуться при автозапуске
     #[cfg(windows)]
     _tray: Option<tray_icon::TrayIcon>,
-    ctx: egui::Context,
 }
 
 impl App {
     fn new(ctx: egui::Context, start_hidden: bool) -> Self {
         let cfg = Settings::load();
         let (tx, rx) = channel();
+        log::set_sink(move |line| {
+            let _ = tx.send(line);
+            ctx.request_repaint();
+        });
+        log::configure(cfg.verbose, &cfg.log_file);
         let mut app = App {
             saved: cfg.clone(),
             cfg,
             autostart: system::autostart_enabled(),
             server: None,
             task: None,
-            tx,
             rx,
             log: String::new(),
             // Не в первом кадре: после него eframe сам показывает окно.
             minimize_in: if start_hidden { 3 } else { 0 },
             #[cfg(windows)]
             _tray: None,
-            ctx,
         };
         if app.autostart {
             // Если папку перенесли, запись в реестре должна указывать на новое место.
@@ -80,91 +89,34 @@ impl App {
         }
     }
 
-    /// Запускает mx10.py и направляет его вывод в журнал окна.
-    fn spawn(&mut self, args: Vec<String>) -> Option<Child> {
-        let script = self.cfg.script_path();
-        if !script.is_file() {
-            self.say(format!("Не найден файл {}", script.display()));
-            return None;
-        }
-        let Some(mut command) = system::python(&self.cfg.python) else {
-            self.say("Python не найден. Установите Python 3 или укажите путь к python.exe.");
-            return None;
-        };
-        command
-            .arg(&script)
-            .args(&args)
-            .current_dir(settings::app_dir())
-            .env("PYTHONUTF8", "1")
-            .env("PYTHONUNBUFFERED", "1")
-            // Закрытие stdin просит сервер отключиться от принтера и выйти.
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        match command.spawn() {
-            Ok(mut child) => {
-                system::kill_with_parent(&child);
-                if let Some(out) = child.stdout.take() {
-                    self.forward(out);
-                }
-                if let Some(err) = child.stderr.take() {
-                    self.forward(err);
-                }
-                Some(child)
-            }
-            Err(e) => {
-                self.say(format!("Не удалось запустить Python: {e}"));
-                None
-            }
-        }
-    }
-
-    fn forward(&self, stream: impl Read + Send + 'static) {
-        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
-        std::thread::spawn(move || {
-            for line in BufReader::new(stream).split(b'\n').map_while(Result::ok) {
-                let _ = tx.send(String::from_utf8_lossy(&line).trim_end().to_string());
-                ctx.request_repaint();
-            }
-        });
-    }
-
     fn start_server(&mut self) {
         self.save();
-        let args = self.cfg.serve_args();
-        self.server = self.spawn(args);
+        match server::Server::start(&self.cfg) {
+            Ok(server) => self.server = Some(server),
+            Err(e) => log::say(e),
+        }
     }
 
     fn stop_server(&mut self) {
-        if let Some(mut child) = self.server.take() {
-            drop(child.stdin.take());
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while matches!(child.try_wait(), Ok(None)) && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            // Если не вышел сам, снимаем принудительно.
-            let _ = child.kill();
-            let _ = child.wait();
-            self.poll();
-            self.say("Принтер остановлен");
+        if self.server.take().is_some() {
+            log::say("Принтер остановлен");
         }
+    }
+
+    /// Долгое действие в отдельном потоке, чтобы окно не замирало.
+    fn run_task(&mut self, work: impl FnOnce() -> Result<(), String> + Send + 'static) {
+        self.task = Some(std::thread::spawn(move || match work() {
+            Ok(()) => log::say("Готово"),
+            Err(e) => log::say(e),
+        }));
     }
 
     fn poll(&mut self) {
         while let Ok(line) = self.rx.try_recv() {
             self.say(line);
         }
-        if let Some(child) = &mut self.server
-            && let Ok(Some(status)) = child.try_wait()
-        {
-            self.server = None;
-            self.say(format!("Принтер остановился ({status}). Причина выше в журнале."));
-        }
-        if let Some(child) = &mut self.task
-            && let Ok(Some(status)) = child.try_wait()
-        {
+        if self.task.as_ref().is_some_and(JoinHandle::is_finished) {
             self.task = None;
-            self.say(if status.success() { "Готово" } else { "Завершилось с ошибкой" });
         }
     }
 
@@ -219,13 +171,6 @@ impl App {
             ui.add(egui::Slider::new(&mut c.size, 8..=100));
             ui.end_row();
 
-            ui.label("Python");
-            ui.add(egui::TextEdit::singleline(&mut c.python).hint_text("пусто = найти самому"));
-            ui.end_row();
-
-            ui.label("Программа");
-            ui.add(egui::TextEdit::singleline(&mut c.script));
-            ui.end_row();
         });
     }
 }
@@ -240,6 +185,7 @@ impl eframe::App for App {
             ctx.request_repaint();
         }
         self.poll();
+        log::configure(self.cfg.verbose, &self.cfg.log_file);
         // Сохраняем сразу, а не только при выходе: Windows может завершить работу без него.
         if self.cfg != self.saved && !ctx.input(|i| i.pointer.any_down()) {
             self.save();
@@ -283,18 +229,17 @@ impl eframe::App for App {
                     }
                     let free = self.task.is_none();
                     if ui.add_enabled(free, egui::Button::new("Найти принтер")).clicked() {
-                        self.say("Поиск Bluetooth, около 8 секунд...");
-                        let args = vec!["scan".to_string()];
-                        self.task = self.spawn(args);
+                        log::say("Поиск Bluetooth, около 8 секунд...");
+                        self.run_task(ble::scan);
                     }
                     if ui.add_enabled(free, egui::Button::new("Напечатать файл...")).clicked()
                         && let Some(file) = rfd::FileDialog::new()
-                            .add_filter("Картинки и текст", &["png", "jpg", "jpeg", "bmp", "gif", "txt"])
+                            .add_filter("Картинки и текст", &["png", "jpg", "jpeg", "bmp", "gif", "webp", "tif", "tiff", "txt"])
                             .pick_file()
                     {
                         self.save();
-                        let args = self.cfg.quick_args(&file.to_string_lossy());
-                        self.task = self.spawn(args);
+                        let cfg = self.cfg.clone();
+                        self.run_task(move || printer::submit(&cfg, &printer::prepare(&cfg, &file)?));
                     }
                     let add = ui.add_enabled(running, egui::Button::new("Добавить в Windows"));
                     if add.on_disabled_hover_text("Сначала запустите принтер").clicked() {
@@ -310,7 +255,7 @@ impl eframe::App for App {
             });
         });
 
-        // Проверяем дочерние процессы, даже когда пользователь ничего не делает.
+        // Проверяем фоновые задачи, даже когда пользователь ничего не делает.
         ctx.request_repaint_after(Duration::from_millis(500));
     }
 
@@ -319,13 +264,24 @@ impl eframe::App for App {
             self.save();
         }
         self.stop_server();
-        if let Some(mut child) = self.task.take() {
-            let _ = child.kill();
-        }
     }
 }
 
 fn main() -> eframe::Result {
+    // Только сервер, без окна: для проверки и для Linux/macOS.
+    if std::env::args().any(|a| a == "--serve") {
+        let cfg = Settings::load();
+        log::configure(cfg.verbose, &cfg.log_file);
+        match server::Server::start(&cfg) {
+            Ok(_server) => loop {
+                std::thread::park();
+            },
+            Err(e) => {
+                log::say(e);
+                std::process::exit(1);
+            }
+        }
+    }
     if std::env::args().any(|a| a == "--quick-print") {
         return quick::run();
     }

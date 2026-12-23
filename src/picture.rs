@@ -1,6 +1,6 @@
 //! Окно «Печать изображения» (mx10-gui.exe --print-image).
-use crate::quick::run_mx10;
-use crate::system;
+use crate::settings::Settings;
+use crate::{printer, system};
 use eframe::egui;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
@@ -19,16 +19,16 @@ struct Picture {
     work: Option<Receiver<Done>>,
 }
 
-/// Картинка такой, какой её напечатает mx10.py.
+/// Картинка такой, какой она будет напечатана.
 fn preview(file: &str) -> Result<egui::ColorImage, String> {
-    let png = std::env::temp_dir().join(format!("mx10-preview-{}.png", std::process::id()));
-    let result = run_mx10(|cfg| cfg.preview_args(file, &png.to_string_lossy())).and_then(|()| {
-        let img = image::open(&png).map_err(|e| e.to_string())?.to_rgba8();
-        let size = [img.width() as usize, img.height() as usize];
-        Ok(egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()))
-    });
-    let _ = std::fs::remove_file(&png);
-    result
+    let img = printer::prepare(&Settings::load(), Path::new(file))?;
+    let size = [img.width() as usize, img.height() as usize];
+    Ok(egui::ColorImage::from_gray(size, img.as_raw()))
+}
+
+fn print_file(file: &str) -> Result<(), String> {
+    let cfg = Settings::load();
+    printer::submit(&cfg, &printer::prepare(&cfg, Path::new(file))?)
 }
 
 impl Picture {
@@ -131,7 +131,7 @@ impl eframe::App for Picture {
         });
 
         if print {
-            self.start(ctx, |file| Done::Print(run_mx10(|cfg| cfg.quick_args(file))));
+            self.start(ctx, |file| Done::Print(print_file(file)));
         }
         if let Some(file) = other {
             self.file = file;

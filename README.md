@@ -2,11 +2,6 @@
 
 Печать на китайском чековом («кошачьем») термопринтере MX10 по Bluetooth LE.
 Принтер виден в системе как обычный сетевой IPP-принтер, поэтому печатать на нём можно из любой программы.
-<p align="center">
-  <img src="1.JPG" alt="Скриншот" width="250">
-  <img src="2.JPG" alt="Скриншот" width="250">
-  <img src="3.JPG" alt="Скриншот" width="250">
-</p>
 
 ## Возможности
 
@@ -17,47 +12,29 @@
 - Автозапуск вместе с Windows: сразу в трее, принтер уже запущен
 - Печать из командной строки
 
-<p align="center">
-  <img src="main.jpg" alt="Скриншот" width="500">
-</p>
-
-
 ## Как это устроено
 
 ```
-Программы ──IPP──▶ mx10.py ──Bluetooth LE──▶ MX10
-                     ▲
-               mx10-gui.exe (настройки, трей)
+Программы ──IPP──▶ mx10-gui.exe ──Bluetooth LE──▶ MX10
 ```
 
-`mx10.py` принимает задания и общается с принтером, `mx10-gui.exe` запускает его и управляет им.
-Файлы должны лежать в одной папке.
+Всё в одной программе на Rust: IPP-сервер, обработка изображений, Bluetooth, настройки и трей.
 
 ## Требования
 
 - Windows 10/11 и Bluetooth с поддержкой LE
-- Python 3 (свежая версия)
 - Для сборки из исходников: Rust 1.88 или новее
 
 ## Установка
 
 ### Готовая сборка
 
-1. Скачайте `mx10-win.zip` из раздела Releases и распакуйте.
-2. Установите библиотеки: `py -3 -m pip install bleak pillow`
-3. Запустите `mx10-gui.exe`.
-
+Скачайте `mx10-win.zip` из раздела Releases, распакуйте и запустите `mx10-gui.exe`.
 Программа не подписана, поэтому SmartScreen может показать предупреждение.
 
 ### Из исходников
 
-Запустите `build.bat` или выполните:
-
-```
-py -3 -m pip install bleak pillow
-cargo build --release
-copy target\release\mx10-gui.exe .
-```
+Запустите `build.bat` или выполните `cargo build --release`.
 
 ## Использование
 
@@ -69,25 +46,18 @@ copy target\release\mx10-gui.exe .
 
 Ширина бумаги 57 мм, область печати 48 мм (384 точки, 203 dpi).
 
-### Командная строка
+### Без окна
+
+`mx10-gui --serve` запускает только IPP-принтер с настройками из `mx10-settings.json` рядом с программой.
+Это полезно на Linux:
 
 ```
-python mx10.py scan              # найти принтер
-python mx10.py print photo.jpg   # картинка или .txt
-python mx10.py serve             # только IPP-принтер, без окна
-python mx10.py --help
-```
-
-### Linux и macOS
-
-`mx10.py` можно использовать без окна:
-
-```
-python3 mx10.py serve
+cargo build --release          # нужен пакет libdbus-1-dev
+target/release/mx10-gui --serve
 sudo lpadmin -p MX10 -E -v ipp://127.0.0.1:8631/ipp/print -m everywhere
 ```
 
-Проверено только с системой печати CUPS на Linux и имитацией принтера. На macOS не проверялось.
+На Linux проверено только с имитацией принтера. На macOS не проверялось.
 
 ## Решение проблем
 
@@ -104,5 +74,3 @@ sudo lpadmin -p MX10 -E -v ipp://127.0.0.1:8631/ipp/print -m everywhere
 Протокол принтера изучен по проекту [NaitLee/Cat-Printer](https://github.com/NaitLee/Cat-Printer).
 
 Лицензия [GPL-3.0-or-later](LICENSE).
-
-Данная программа создана AI Claude, если вас не устраивает данный факт, не используйте ее.
