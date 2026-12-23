@@ -104,3 +104,5 @@ sudo lpadmin -p MX10 -E -v ipp://127.0.0.1:8631/ipp/print -m everywhere
 Протокол принтера изучен по проекту [NaitLee/Cat-Printer](https://github.com/NaitLee/Cat-Printer).
 
 Лицензия [GPL-3.0-or-later](LICENSE).
+
+Данная программа создана AI Claude, если вас не устраивает данный факт, не используйте ее.
